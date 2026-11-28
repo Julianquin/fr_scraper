@@ -447,7 +447,8 @@ def juntar(subir: bool) -> dict:
     filas = len(df)
     df = df.drop_duplicates("id_inmueble", keep="first").reset_index(drop=True)
     fecha = hoy()
-    nacional = json.loads((trabajo / "nacional.json").read_text())["total_nacional"]
+    plan = json.loads((trabajo / "nacional.json").read_text())
+    nacional = plan["total_nacional"]
     reporte = {
         "fecha": fecha,
         "raiz": RAIZ,
@@ -460,6 +461,8 @@ def juntar(subir: bool) -> dict:
         "cobertura": round(len(df) / nacional, 4),
         "segmentos_bajo_90pct": informe.loc[informe["unicos"] < 0.9 * informe["declarado"], "unidad"].tolist(),
         "escalones_sin_resolver": int(informe["sin_resolver"].sum()),
+        # Solo unas zonas (desde el 27-nov, dep-cauca): consolidar cuenta las ausencias solo en sus ciudades
+        **({"zonas": plan["zonas"]} if plan.get("zonas") else {}),
     }
     destino = salida / fecha / f"{RAIZ}.parquet"
     destino.parent.mkdir(parents=True, exist_ok=True)

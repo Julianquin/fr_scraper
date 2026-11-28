@@ -42,6 +42,9 @@ Reglas:
     (`reporte.json`) y trae al menos el 80% de nuestros activos; sin reporte, el 90% de los activos.
     Hasta el 30-oct se comparaba solo con los activos, y una republicación masiva la dejaba saltando
     cada día (los avisos viejos nunca llegaban a baja porque no se contaban sus ausencias).
+  - Barrido de solo unas zonas (`zonas` en `reporte.json`; Metrocuadrado desde el 27-nov, dep-cauca): las
+    ausencias se cuentan solo en las ciudades vistas ese día en las que lo visto llega al 80% de sus activos
+    (`_ciudades_zona`), si la zona está cubierta al 90%; el resto del país ni se ve ni falta.
   - Un aviso nuevo de un tipo que el estado no tenía (el barrido empezó a recorrer ese tipo) es "descubierto".
   - Cada fecha se procesa una sola vez y en orden.
 
@@ -144,13 +147,30 @@ def _evento(fecha, ids, evento, antes=None, despues=None, texto_antes=None, fuen
     })
 
 
-def _cobertura(fecha: str, raiz: str) -> float | None:
-    """Cobertura del barrido frente a lo que declara el portal (su reporte.json), si está."""
+def _reporte(fecha: str, raiz: str) -> dict:
+    """El reporte.json del barrido (cobertura frente a lo que declara el portal, zonas…), o {} si no está."""
     try:
         reporte = ruta_barrido(fecha, raiz).parent / "reporte.json"
     except FileNotFoundError:
-        return None
-    return json.loads(reporte.read_text()).get("cobertura") if reporte.exists() else None
+        return {}
+    return json.loads(reporte.read_text()) if reporte.exists() else {}
+
+
+def _cobertura(fecha: str, raiz: str) -> float | None:
+    """Cobertura del barrido frente a lo que declara el portal (su reporte.json), si está."""
+    return _reporte(fecha, raiz).get("cobertura")
+
+
+def _ciudades_zona(previo: pd.DataFrame, hoy: pd.DataFrame) -> tuple[set[str], list[str]]:
+    """Con un barrido de solo unas zonas (Metrocuadrado desde el 27-nov: dep-cauca, Valle del Cauca y Cauca), las
+    ciudades en las que se cuentan ausencias: las vistas hoy en las que lo visto llega al PISO_RELATIVO de sus activos
+    de ayer. Metrocuadrado no trae el departamento: una ciudad con el mismo nombre en otra parte del país (Restrepo, La
+    Unión, San Pedro: 7–13 % el 28-nov) no llega y queda fuera, como la que hoy se vio a medias; sin bajas falsas allí.
+    (ciudades que cuentan, las vistas que se quedan fuera)."""
+    vistos = hoy["ciudad"].dropna().astype(str).value_counts()
+    activos = previo.loc[previo["estado_aviso"].eq("activo"), "ciudad"].dropna().astype(str).value_counts()
+    parte = vistos / activos.reindex(vistos.index).clip(lower=1).fillna(1)
+    return set(parte.index[parte >= PISO_RELATIVO]), sorted(parte.index[parte < PISO_RELATIVO])
 
 
 def _limpio(s: pd.Series) -> pd.Series:
@@ -267,6 +287,7 @@ def consolidar(fecha: str, raiz: str = "venta") -> dict:
                          "Usa --reconstruir para rehacer desde cero.")
 
     reaparece_regla_previa = 0         # solo la primera vez con `baja_dada` (_rellenar_bajas_dadas)
+    reporte, ciudades, fuera = {}, None, None   # zonas: las ciudades en las que se cuentan ausencias
     hoy = pd.read_parquet(ruta_barrido(fecha, raiz))
     hoy["id_inmueble"] = hoy["id_inmueble"].astype(str)
     hoy = hoy.drop_duplicates("id_inmueble").set_index("id_inmueble")
@@ -335,9 +356,15 @@ def consolidar(fecha: str, raiz: str = "venta") -> dict:
 
         # Estado nuevo: lo de hoy pisa los datos; los que faltan conservan su última versión
         activos_previos = previo["estado_aviso"].eq("activo").sum()
-        cobertura = _cobertura(fecha, raiz)
-        ausencias_contadas = (len(vistos) >= MIN_COBERTURA_RELATIVA * activos_previos if cobertura is None else
-                              cobertura >= MIN_COBERTURA_PORTAL and len(vistos) >= PISO_RELATIVO * activos_previos)
+        reporte = _reporte(fecha, raiz)
+        cobertura = reporte.get("cobertura")
+        # Un barrido de solo unas zonas (reporte.json trae `zonas`): las ausencias, solo en sus ciudades bien vistas
+        if reporte.get("zonas") and "ciudad" in previo and "ciudad" in hoy:
+            ciudades, fuera = _ciudades_zona(previo, hoy)
+            ausencias_contadas = cobertura is not None and cobertura >= MIN_COBERTURA_PORTAL and bool(ciudades)
+        else:
+            ausencias_contadas = (len(vistos) >= MIN_COBERTURA_RELATIVA * activos_previos if cobertura is None else
+                                  cobertura >= MIN_COBERTURA_PORTAL and len(vistos) >= PISO_RELATIVO * activos_previos)
         estado = pd.concat([hoy, previo.loc[faltan, hoy.columns.intersection(previo.columns)]])
         estado["primera_vez"] = previo["primera_vez"].reindex(estado.index).fillna(fecha)
         estado.loc[rep["nuevo"], "primera_vez"] = previo.loc[rep["viejo"], "primera_vez"].to_numpy()   # hereda
@@ -349,6 +376,8 @@ def consolidar(fecha: str, raiz: str = "venta") -> dict:
 
         f = faltan[previo.loc[faltan, "estado_aviso"].eq("activo").to_numpy()]      # activos que faltaron hoy
         f = f.difference(rep["viejo"])
+        if ciudades is not None:        # barrido por zonas: lo de fuera de sus ciudades ni se vio ni falta
+            f = f[previo.loc[f, "ciudad"].astype(str).isin(ciudades).to_numpy()]
         if len(rep):                    # el viejo se retira ya, sin baja, apuntando al id nuevo
             v = pd.Index(rep["viejo"])
             if "republicado_como" not in estado:
@@ -395,6 +424,8 @@ def consolidar(fecha: str, raiz: str = "venta") -> dict:
                "activos": int(estado["estado_aviso"].eq("activo").sum()),
                "retirados": int(estado["estado_aviso"].eq("retirado").sum()),
                "ausencias_contadas": bool(ausencias_contadas), "cobertura_portal": cobertura,
+               **({"zonas": reporte["zonas"], "ciudades_con_ausencias": len(ciudades), "ciudades_fuera": fuera}
+                  if ciudades is not None else {}),
                "precio_baja": int((cp["valor_despues"] < cp["valor_antes"]).sum()),
                "precio_sube": int((cp["valor_despues"] > cp["valor_antes"]).sum()),
                **hist["evento"].value_counts().to_dict(), "anunciantes": anunciantes}
