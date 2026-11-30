@@ -35,7 +35,13 @@ el nuevo una sola vez, con una de las dos operaciones en la URL: siguen en la ra
 Valle del Cauca (la prioridad del tope) sale ahora del departamento del aviso en el estado. El desafío de Cloudflare
 (`cf-mitigated`) se trata como el de AWS: no se salta, se para.
 
+Desde el 29-nov se sabe que el sitemap nuevo se rehace una vez al día, de madrugada: el barrido de las 00:00 lee el
+de la madrugada anterior. Para saber a qué hora, se mide lo atrasado que va (`frescura`: su id más alto frente a los
+100 avisos con el cambio más reciente del portal, `rss-listings`) en el barrido y en el canal (al proponer y al
+publicar), a distintas horas de la noche, y se anota en R2 (`estado/sitemap_frescura.json`).
+
     python -m src.sitemap_fincaraiz [--raiz arriendo] medir                  # cuántos hay que leer, sin leerlos
+    python -m src.sitemap_fincaraiz frescura [--anotar --donde canal] [--ver] # lo atrasado que va el sitemap
     python -m src.sitemap_fincaraiz [--raiz arriendo] barrer [--pausa 0.4] [--minutos 240] [--guardar-pendientes]
 """
 from __future__ import annotations
@@ -61,6 +67,8 @@ ARCHIVOS = "/sitemaps/fichas-"       # los archivos de avisos del índice (ficha
 OPERACION = {"venta": re.compile(r"-en-venta(?:-|$)"), "arriendo": re.compile(r"-en-(?:arriendo|alquiler)(?:-|$)")}
 ESTADO = {"venta": "estado/avisos.parquet", "arriendo": "estado_arriendo/avisos.parquet"}
 PRIORITARIO = "valle del cauca"      # el departamento de Cali y su área, como va en el estado («Valle del cauca»)
+RSS = f"{BASE}/rss-listings"          # los 100 avisos con el cambio más reciente, al minuto (en el robots.txt)
+FRESCURA = "estado/sitemap_frescura.json"    # en R2: las mediciones de lo atrasado que va el sitemap
 _URL = re.compile(r"<url>(.*?)</url>", re.S)
 _LOC = re.compile(r"<loc>(.*?)</loc>")
 _LASTMOD = re.compile(r"<lastmod>(.*?)</lastmod>")
@@ -113,7 +121,7 @@ def sitemaps(raiz: str, pausa: float, sesion: requests.Session | None = None,
     archivos = [u for u in _LOC.findall(indice.text) if ARCHIVOS in u]
     if not archivos:     # otro cambio de formato: mejor parar que dar a todos por ausentes
         raise RuntimeError(f"El índice del sitemap ({INDICE}) no trae archivos de avisos ({ARCHIVOS}…): ¿cambió?")
-    filas, fallidos = [], []
+    filas, fallidos, id_max = [], [], [0]
 
     def leer(archivo: str) -> bool:
         try:
@@ -128,6 +136,8 @@ def sitemaps(raiz: str, pausa: float, sesion: requests.Session | None = None,
         for bloque in _URL.findall(r.text):
             loc, lm = _LOC.search(bloque), _LASTMOD.search(bloque)
             m = _ID.search(loc.group(1)) if loc else None
+            if m:
+                id_max[0] = max(id_max[0], int(m.group(1)))
             if m and (OPERACION[raiz].search(loc.group(1).rstrip("/").rsplit("/", 2)[-2]) or m.group(1) in propios):
                 filas.append((m.group(1), loc.group(1), lm.group(1) if lm else None, nombre))
         return True
@@ -149,7 +159,41 @@ def sitemaps(raiz: str, pausa: float, sesion: requests.Session | None = None,
     df = pd.DataFrame(filas, columns=["id_inmueble", "url", "lastmod", "archivo"])
     df["lastmod"] = pd.to_datetime(df["lastmod"], utc=True, errors="coerce", format="ISO8601")
     print(f"Sitemap de {raiz}: {len(archivos)} archivos · {len(df):,} avisos · {df['id_inmueble'].nunique():,} únicos")
-    return df.drop_duplicates("id_inmueble").reset_index(drop=True)
+    df = df.drop_duplicates("id_inmueble").reset_index(drop=True)
+    df.attrs["id_max"] = id_max[0]      # de todo el sitemap (venta y arriendo): la medida de su frescura
+    return df
+
+
+def frescura(sesion: requests.Session | None = None, id_max: int | None = None) -> dict:
+    """Lo atrasado que va el sitemap: su id más alto (`id_max`, o el del último archivo, que trae los más altos)
+    frente a los 100 avisos con el cambio más reciente del portal (rss-listings). `fuera`: los de esos 100 que son
+    más nuevos que el sitemap; si son casi todos, el sitemap es el de la madrugada anterior."""
+    sesion = sesion or requests.Session()
+    if id_max is None:
+        indice = _get(sesion, INDICE)
+        ultimo = [u for u in _LOC.findall(indice.text) if ARCHIVOS in u][-1]
+        id_max = max(int(m.group(1)) for loc in _LOC.findall(_get(sesion, ultimo).text) if (m := _ID.search(loc)))
+    ids = [int(m.group(1)) for enlace in re.findall(r"<link>(.*?)</link>", _get(sesion, RSS).text)
+           if (m := _ID.search(enlace))]
+    return {"hora": pd.Timestamp.now(tz="America/Bogota").strftime("%Y-%m-%d %H:%M"), "sitemap_id_max": id_max,
+            "rss_id_max": max(ids, default=None), "rss": len(ids), "fuera": sum(i > id_max for i in ids)}
+
+
+def frescura_txt(fr: dict) -> str:
+    return (f"Frescura del sitemap ({fr['hora']} de Colombia): llega hasta el id {fr['sitemap_id_max']}; el portal va por "
+            f"el {fr['rss_id_max']} y {fr['fuera']} de sus {fr['rss']} avisos más recientes aún no están")
+
+
+def anotar_frescura(fr: dict) -> None:
+    """Añade la medición a R2 (las últimas 300)."""
+    from src import almacen
+    s3, bucket = almacen._cliente()
+    try:
+        previas = json.loads(s3.get_object(Bucket=bucket, Key=FRESCURA)["Body"].read())
+    except s3.exceptions.NoSuchKey:
+        previas = []
+    s3.put_object(Bucket=bucket, Key=FRESCURA, ContentType="application/json",
+                  Body=json.dumps((previas + [fr])[-300:], ensure_ascii=False).encode())
 
 
 # ── 2. Qué hay que leer ──────────────────────────────────────────────────────
@@ -266,6 +310,14 @@ def barrer(raiz: str, pausa: float, max_fichas: int | None = None, minutos: floa
     t0 = time.time()
     estado, columnas = estado_y_columnas(raiz)
     sm = sitemaps(raiz, pausa, sesion, propios=_activos(estado))
+    try:                                # una medición que falla no frena el barrido
+        fr = frescura(sesion, sm.attrs.get("id_max"))
+        print(f"🕒 {frescura_txt(fr)}", flush=True)
+        if guardar:
+            anotar_frescura(fr | {"donde": f"barrido {raiz}"})
+    except Exception as e:  # noqa: BLE001
+        fr = None
+        print(f"⚠️  No pude medir la frescura del sitemap ({type(e).__name__}: {e})", flush=True)
     partes = repartir(sm, estado)
     leer, igual_sm = ordenar(partes, estado, pendientes(raiz))
     print(f"A leer: {len(leer):,} avisos ({_resumen(leer)}) · del estado: {len(igual_sm):,}"
@@ -346,7 +398,7 @@ def barrer(raiz: str, pausa: float, max_fichas: int | None = None, minutos: floa
                                                                                         index=False)
     (trabajo / "nacional.json").write_text(json.dumps({"total_nacional": nacional, "por_tipo": por_tipo,
                                                        "contador_general": general, "fecha": hoy(), "fuente": "sitemap",
-                                                       "pendientes": len(atrasados)}))
+                                                       "pendientes": len(atrasados), "frescura": fr}))
     print(f"Sitemap {raiz}: {len(df):,} avisos ({len(filas):,} leídos, {len(igual):,} del estado, "
           f"{len(atrasados):,} de ellos pendientes) · {idos:,} ya no "
           f"publicados · {errores} errores · declarado por tipos {nacional:,} (contador general {general:,}) · "
@@ -360,6 +412,10 @@ if __name__ == "__main__":
     p.add_argument("--pausa", type=float, default=0.4, help="segundos entre peticiones (cortesía)")
     sub = p.add_subparsers(dest="accion", required=True)
     sub.add_parser("medir")
+    fz = sub.add_parser("frescura", help="lo atrasado que va el sitemap frente a rss-listings")
+    fz.add_argument("--anotar", action="store_true", help="añadir la medición a R2 (estado/sitemap_frescura.json)")
+    fz.add_argument("--donde", default="a mano", help="quién mide (canal proponer, canal publicar…)")
+    fz.add_argument("--ver", action="store_true", help="las mediciones anotadas en R2")
     b = sub.add_parser("barrer")
     b.add_argument("--max-fichas", type=int, help="leer como mucho N avisos (pruebas)")
     b.add_argument("--minutos", type=float, help="tope de tiempo: lo que no se lea, del estado de ayer y a pendientes")
@@ -368,6 +424,22 @@ if __name__ == "__main__":
     try:
         if a.accion == "medir":
             medir(a.raiz, a.pausa)
+        elif a.accion == "frescura" and a.ver:
+            from src import almacen
+            s3, bucket = almacen._cliente()
+            try:
+                medidas = json.loads(s3.get_object(Bucket=bucket, Key=FRESCURA)["Body"].read())
+            except s3.exceptions.NoSuchKey:
+                medidas = []
+                print("Aún no hay mediciones en R2")
+            for x in medidas:
+                print(f"{x['hora']}  {x.get('donde', ''):18}  sitemap {x['sitemap_id_max']} · portal {x['rss_id_max']} · "
+                      f"fuera {x['fuera']}/{x['rss']}")
+        elif a.accion == "frescura":
+            fr = frescura()
+            print(frescura_txt(fr))
+            if a.anotar:
+                anotar_frescura(fr | {"donde": a.donde})
         else:
             barrer(a.raiz, a.pausa, a.max_fichas, a.minutos, a.guardar_pendientes)
     except Bloqueado as e:
