@@ -115,6 +115,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+          MAPA_URL: ${{ secrets.MAPA_URL }}  # los mapas privados con la clave del piloto (cloudflare/mapas/)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq fonts-inter libpango-1.0-0 libpangoft2-1.0-0 \
             || echo "⚠️  Sin la fuente Inter: el PDF sale con DejaVu Sans"

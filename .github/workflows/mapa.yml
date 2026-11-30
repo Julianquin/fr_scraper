@@ -1,17 +1,17 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Mapas de mercado en GitHub Pages.
+# Mapas de mercado, privados (desde el 27-nov; antes, GitHub Pages).
 #
 # Corre cuando termina el barrido de Metrocuadrado (metrocuadrado.yml, el último de la cadena), así
 # los mapas llevan los dos portales del mismo día. Baja los estados (estado/ y estado_m2_venta/) de R2
 # y regenera docs/mapa/: un mapa ligero por ciudad y área metropolitana, con los dos portales sin
-# repetidos, y su índice (src/mapa_ciudad.py). La portada (docs/index.html) muestra el de Cali y sus
-# cifras; el informe semanal enlaza a ellos. No se versionan (llevan enlaces a avisos y el repo es
-# público): solo se publican. Hasta el 4-nov también regeneraba docs/cali.html con folium (18 MB, solo
-# FincaRaíz); ahora docs/cali.html solo redirige a docs/mapa/cali.html, para los enlaces viejos.
+# repetidos, y su índice (src/mapa_ciudad.py). Los sube a R2 (mapas/, privado) y el Worker cloudflare/mapas/ los
+# sirve solo con una clave en la dirección (una por persona, revocable). El informe semanal enlaza a ellos con la
+# clave del piloto (secreto MAPA_URL).
 #
-# Requiere Settings → Pages → Source = GitHub Actions.
+# Por qué no GitHub Pages: llevan los enlaces a los avisos, son parte del producto (acceso completo) y la dirección
+# pública (julianquin.github.io/fr_scraper) llevaba al repositorio. No se versionan.
 # ─────────────────────────────────────────────────────────────────────────────
-name: Mapa (GitHub Pages)
+name: Mapas (privados)
 
 on:
   workflow_run:
@@ -21,22 +21,22 @@ on:
 
 permissions:
   contents: read
-  pages: write        # deploy a GitHub Pages
-  id-token: write     # requerido por actions/deploy-pages
 
 concurrency:
-  group: pages
+  group: mapas
   cancel-in-progress: false
 
 jobs:
-  pages:
+  mapas:
     # Si falla un grupo del barrido el estado se consolida igual: el mapa sale salvo cancelación
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 45            # ~15 mapas, unos 10–15 min
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,47 +48,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Bajar el estado del barrido desde R2
-        env:
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
           python -m src.consolidar --bajar
           python -m src.consolidar --raiz m2_venta --bajar
       - name: Un mapa por ciudad y área en docs/mapa/
         run: python -m src.mapa_ciudad --todas
-      - name: Configurar Pages
-        uses: actions/configure-pages@v5
-      # Un nombre de paquete por intento: con el de siempre («github-pages»), un «Re-run» encuentra también el del
-      # intento anterior y falla con «Multiple artifacts» (7 y 22-nov)
-      - name: Empaquetar docs/ como artifact de Pages
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs
-          name: github-pages-${{ github.run_attempt }}
-      # A veces GitHub aún no ve el paquete recién subido («No artifacts named … were found», 7 y 22-nov): se espera
-      # un minuto y se reintenta una vez; el aviso de fallo solo sale si falla también el segundo
-      - name: Deploy a GitHub Pages
-        id: deploy
-        continue-on-error: true
-        uses: actions/deploy-pages@v4
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}
-      - name: Esperar antes de reintentar el deploy
-        if: steps.deploy.outcome == 'failure'
-        run: sleep 60
-      - name: Deploy a GitHub Pages (segundo intento)
-        id: deploy2
-        if: steps.deploy.outcome == 'failure'
-        uses: actions/deploy-pages@v4
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}
+      - name: Subir los mapas a R2 (mapas/, privado; los sirve el Worker con clave)
+        run: python -m src.almacen carpeta docs/mapa mapas
       - name: Avisar al administrador si algo falló
         if: failure()
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
         run: >-
-          python -m src.monitor fallo "Los mapas no se pudieron publicar"
+          python -m src.monitor fallo "Los mapas no se pudieron generar o subir a R2"
           --url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
