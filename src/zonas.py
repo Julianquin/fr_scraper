@@ -84,6 +84,19 @@ CERCA = 0.0018         # ~200 m: un aviso fuera de toda zona pero a menos de est
 COLOMBIA = (-4.3, 13.6, -82.0, -66.8)   # latitud y longitud mínima y máxima (con San Andrés)
 LEJOS_BARRIO = 3       # km: más lejos que esto del barrio que nombra, y fuera de su ciudad, el punto está mal
 LEJOS_CIUDAD = 10      # km: más lejos que esto de su ciudad, el punto es de otro sitio (Bogotá para un aviso de Cali)
+# Un enlace de Google Maps o unas coordenadas de Colombia (longitud siempre negativa) dentro de un texto más largo:
+# «CL 60 A # 120 - 64 TO 2 AP 705, https://maps.app.goo.gl/…» o «apto 63 m², 3 hab, 3.4870, -76.5120»
+UBICACION = re.compile(r"https?://\S*(?:google\.[a-z.]+/maps|maps\.google\.|maps\.app\.goo\.gl|goo\.gl/maps|g\.co/kgs)\S*"
+                       r"|(?<![\d.])-?\d{1,2}\.\d{3,}\s*[,;]?\s*-\d{2}\.\d{3,}(?![\d.])", re.I)
+
+
+def separar_ubicacion(texto: str | None) -> tuple[str, str | None]:
+    """(el texto sin la ubicación, la ubicación): el enlace de Google Maps o las coordenadas que vienen junto a una
+    dirección o una descripción (el bot y el formulario tienen un solo campo). Sin ubicación: (texto, None)."""
+    t = texto or ""
+    if not (m := UBICACION.search(t)):
+        return t, None
+    return (t[:m.start()] + " " + t[m.end():]).strip(" ,;\n"), m.group(0).strip().rstrip(",;")
 
 
 def normalizar(s) -> str:

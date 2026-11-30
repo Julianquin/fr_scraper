@@ -62,6 +62,9 @@ AYUDA = ("Escríbeme una de estas tres cosas y te mando el informe de precio par
          "• El enlace de un aviso publicado.\n"
          "• Una descripción con el tipo, el área y el barrio (y si quieres, habitaciones, baños y estrato):\n"
          "  apto 80 m², 3 hab, 2 baños, estrato 4, Ciudad Jardín\n\n"
+         "En vez del barrio, o detrás de una dirección que no encuentro (una urbanización nueva), sirve el enlace de "
+         "Google Maps del edificio o sus coordenadas:\n"
+         "  apto 63 m², 3 hab, 2 baños, estrato 4, https://maps.app.goo.gl/…\n\n"
          "Es una estimación del precio de mercado pedido, no un avalúo.")
 
 
@@ -86,6 +89,8 @@ def entender(texto: str) -> Consulta:
         return Consulta("aviso", {"aviso": m.group(0)})
 
     campos: dict = {}
+    # El enlace de Google Maps o las coordenadas, antes de partir por comas (las coordenadas llevan una)
+    texto, ubicacion = zonas.separar_ubicacion(texto)
     partes = [p.strip() for p in re.split(r"[,;\n]", texto) if p.strip()]
     direccion = next((p for p in partes if catastro_cali.es_direccion(p)), None)
     resto = " ".join(p for p in partes if p != direccion)
@@ -99,7 +104,7 @@ def entender(texto: str) -> Consulta:
             resto = resto[:m.start()] + " " + resto[m.end():]
             break
     if direccion:
-        return Consulta("direccion", {**campos, "direccion": direccion})
+        return Consulta("direccion", {**campos, "direccion": direccion, "ubicacion": ubicacion})
 
     ciudad = "Cali"
     for palabra in re.findall(r"[\wáéíóúñ]+", resto.lower()):
@@ -115,9 +120,9 @@ def entender(texto: str) -> Consulta:
     while palabras and zonas.normalizar(palabras[-1]) in RELLENO:
         palabras.pop()
     barrio = " ".join(palabras).strip(" -")
-    campos.update(ciudad=ciudad, barrio=barrio or None)
+    campos.update(ciudad=ciudad, barrio=ubicacion or barrio or None)     # el punto, si lo dio, manda sobre el nombre
     falta = [n for n, k in (("el tipo (apto, casa o apartaestudio)", "tipo"), ("el área en m²", "m2"),
-                            ("el barrio", "barrio")) if not campos.get(k)]
+                            ("el barrio (o el enlace de Google Maps)", "barrio")) if not campos.get(k)]
     return Consulta("incompleta" if falta else "descripcion", campos, falta)
 
 
@@ -153,7 +158,8 @@ def atender(texto: str, chat: str) -> str:
         elif c.modo == "direccion":
             try:
                 ficha = ic.ficha_por_direccion(k["direccion"], k.get("tipo"), k.get("m2"), k.get("habitaciones"),
-                                               k.get("banos"), k.get("estrato"), k.get("parqueaderos"))
+                                               k.get("banos"), k.get("estrato"), k.get("parqueaderos"),
+                                               ubicacion=k.get("ubicacion"))
             except SystemExit as e:    # sin el catastro con direcciones: que pueda seguir con la descripción
                 telegram("⚠️ Ahora mismo no puedo buscar por dirección. Mientras lo arreglo, escríbeme el tipo, el "
                          "área y el barrio:\n  apto 80 m², 3 hab, 2 baños, estrato 4, Ciudad Jardín", token, chat)
