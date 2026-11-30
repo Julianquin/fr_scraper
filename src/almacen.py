@@ -78,8 +78,15 @@ def configurado() -> bool:
                ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"))
 
 
+# R2 responde a veces 500 «InternalError… Please try again» (30-nov: la alerta del lunes falló al bajar un archivo,
+# con los 2 reintentos que trae boto3): reintentos con espera creciente (unos minutos en total), y cada intento de
+# conexión se rinde a los 30 s
+REINTENTOS = {"retries": {"max_attempts": 10, "mode": "standard"}, "connect_timeout": 30, "read_timeout": 120}
+
+
 def _cliente():
     import boto3
+    from botocore.config import Config
     _cargar_env()
     faltan = [v for v in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET")
               if not os.environ.get(v)]
@@ -90,6 +97,7 @@ def _cliente():
         endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
         aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
         aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+        config=Config(**REINTENTOS),
     )
     return s3, os.environ["R2_BUCKET"]
 
