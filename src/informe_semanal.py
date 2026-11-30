@@ -541,9 +541,10 @@ def _por_zona_html(d: dict, periodo: str) -> str:
     nota_mapa = (f"<p>Cada barrio con al menos {MIN_BARRIO} viviendas en venta lleva su color; las líneas son las "
                  f"{divs}.{' Barrios aproximados a partir de OpenStreetMap.' if aproximados else ''}</p>"
                  if por_barrio else "")
-    from src.mapa_ciudad import URL as URL_MAPAS
-    enlace = (f'<p class="enlace"><a href="{URL_MAPAS}/{zonas.slug(d["ciudad"])}.html">Ver mapa interactivo ↗</a> '
-              f'todos los avisos, por barrio y con su enlace</p>')
+    from src.mapa_ciudad import url_mapas
+    base = url_mapas()                       # secreto MAPA_URL (con la clave): sin él, sin enlace
+    enlace = (f'<p class="enlace"><a href="{base}/{zonas.slug(d["ciudad"])}.html">Ver mapa interactivo ↗</a> '
+              f'todos los avisos, por barrio y con su enlace</p>') if base else ""
     return f"""<h2>Precio por m² por {'barrio' if por_barrio else div}</h2>
 <div class="mapa-fila"><div>{svg_mapa}</div>
   <div class="mapa-txt">{enlace}<div class="leyenda">{leyenda}</div>{nota_mapa}

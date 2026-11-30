@@ -1,0 +1,12 @@
+# Configuración del Worker de los mapas privados (worker.js) por si se publica con la CLI (`npx wrangler deploy`) en
+# vez de pegarlo en el panel. El secreto NO va aquí:
+#   npx wrangler secret put MAPA_CLAVES   (JSON {"<clave>": "<quién>"})
+name = "mapas"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+workers_dev = true             # la dirección de los enlaces: https://mapas.<subdominio>.workers.dev/m/<clave>/
+
+# Los mapas los sube mapa.yml a mapas/ (privado); el uso se anota en mapas/uso/
+[[r2_buckets]]
+binding = "DATOS"
+bucket_name = "fr-scraper-datos"

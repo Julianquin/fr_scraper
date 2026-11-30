@@ -186,6 +186,23 @@ def traer(prefijo: str, destino: Path) -> None:
     print(f"✅ {n} archivos nuevos en {destino}")
 
 
+TIPOS_WEB = {".html": "text/html; charset=utf-8", ".json": "application/json", ".geojson": "application/geo+json",
+             ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png"}
+
+
+def subir_carpeta(origen: Path, prefijo: str) -> None:
+    """Sube todo lo que hay en `origen` (con sus subcarpetas) bajo `prefijo` en el bucket, con su tipo de contenido.
+    Para los mapas (mapa.yml: docs/mapa/ → mapas/, que sirve el Worker cloudflare/mapas/ con clave)."""
+    s3, bucket = _cliente()
+    origen, n, total = Path(origen), 0, 0
+    for f in sorted(p for p in origen.rglob("*") if p.is_file()):
+        clave = prefijo.rstrip("/") + "/" + f.relative_to(origen).as_posix()
+        extra = {"ContentType": TIPOS_WEB[f.suffix]} if f.suffix in TIPOS_WEB else {}
+        s3.upload_file(str(f), bucket, clave, ExtraArgs=extra)
+        n, total = n + 1, total + f.stat().st_size
+    print(f"⬆️  {n} archivos de {origen} → {prefijo} ({total / 1e6:.1f} MB)")
+
+
 def subir_archivo(origen: Path, clave: str) -> None:
     """Sube un archivo local a `clave` (la usa src/scraper_http.py para su crudo)."""
     s3, bucket = _cliente()
@@ -280,6 +297,9 @@ if __name__ == "__main__":
     r.add_argument("--fecha", default=hoy)
     r.add_argument("--carpeta", type=Path, help="CSV sueltos de esta carpeta (p. ej. data/raw para julio de 2025)")
     sub.add_parser("historial", help="sube las fotos del master guardadas en git (migración)")
+    ca = sub.add_parser("carpeta", help="sube una carpeta local bajo un prefijo (p. ej. docs/mapa mapas/)")
+    ca.add_argument("origen", type=Path)
+    ca.add_argument("prefijo")
     tr = sub.add_parser("traer", help="descarga una carpeta del bucket a data/r2/ (p. ej. raw/venta_http/)")
     tr.add_argument("prefijo")
     tr.add_argument("--destino", type=Path, default=BASE_DIR / "data" / "r2")
@@ -298,6 +318,8 @@ if __name__ == "__main__":
         subir_historial()
     elif a.accion == "traer":
         traer(a.prefijo, a.destino)
+    elif a.accion == "carpeta":
+        subir_carpeta(a.origen, a.prefijo)
     elif a.accion == "retencion":
         migrar_retencion(a.aplicar)
     else:

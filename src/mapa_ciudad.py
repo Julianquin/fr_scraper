@@ -1,5 +1,11 @@
 """
-Mapa interactivo por ciudad (E6): una página ligera por ciudad o área metropolitana, para GitHub Pages.
+Mapa interactivo por ciudad (E6): una página ligera por ciudad o área metropolitana.
+
+Desde el 27-nov no van a GitHub Pages: llevan los enlaces a los avisos, son parte del producto y la dirección pública
+llevaba al repositorio. mapa.yml sube docs/mapa/ a R2 (mapas/, privado) y el Worker cloudflare/mapas/ los sirve solo
+con una clave en la dirección (una por persona, revocable): https://mapas.<subdominio>.workers.dev/m/<clave>/cali.html.
+El enlace del informe semanal sale del secreto MAPA_URL (con la clave del piloto: nunca en el código, el repo es
+público); sin él, el informe va sin enlace al mapa.
 
   docs/mapa/<ciudad>.html                   la página (Leaflet y su agrupación de puntos, de cdnjs)
   docs/mapa/datos/<ciudad>.json             los puntos: los avisos activos de FincaRaíz y Metrocuadrado, todos los
@@ -32,6 +38,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 
 import numpy as np
 import pandas as pd
@@ -40,7 +47,6 @@ from src import unificar, zonas
 from src.config import BASE_DIR
 
 SALIDA = BASE_DIR / "docs" / "mapa"
-URL = "https://julianquin.github.io/fr_scraper/mapa"
 VIVIENDA = {"Apartamento", "Apartaestudio", "Casa"}
 GRUPOS = {                                  # el filtro de la página: tipo → grupo
     "Apartamento": "Vivienda", "Apartaestudio": "Vivienda", "Casa": "Vivienda",
@@ -54,6 +60,11 @@ MIN_VECINO = 3                              # un municipio vecino se dibuja si c
                                             # (uno suelto suele ser una coordenada mal puesta)
 RAMPA = ["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#1c5cab"]
 DOMINIOS = {"fr": "https://www.fincaraiz.com.co", "m2": "https://www.metrocuadrado.com"}
+
+
+def url_mapas() -> str | None:
+    """La dirección de los mapas con la clave del piloto (secreto MAPA_URL), o None si no está configurada."""
+    return (os.environ.get("MAPA_URL") or "").rstrip("/") or None
 
 
 def _ruta(url, dominio: str) -> str:
