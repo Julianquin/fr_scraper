@@ -86,6 +86,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           if [ "$ACCION" = "proponer" ]; then pip install -r requirements-entrenamiento.txt; else pip install -r requirements.txt; fi
+      # El sitemap de FincaRaíz se rehace una vez al día, de madrugada (29-nov): medir a la hora de proponer y de
+      # publicar (y en el barrido, a las 00:00) dice a qué hora, para decidir si el barrido pasa a después
+      - name: Frescura del sitemap de FincaRaíz (estado/sitemap_frescura.json en R2)
+        if: env.ACCION == 'proponer' || env.ACCION == 'publicar'
+        timeout-minutes: 3
+        continue-on-error: true
+        run: python -m src.sitemap_fincaraiz frescura --anotar --donde "canal $ACCION"
       - name: Bajar de R2 el estado, su historial, arriendos, Metrocuadrado, OSM y el modelo (solo para proponer)
         if: env.ACCION == 'proponer'
         run: |
