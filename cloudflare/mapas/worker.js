@@ -10,7 +10,9 @@
 //   - Cada página abierta se anota en R2 por día y por clave (mapas/uso/<fecha>.json): quién (el nombre que se le dio
 //     a la clave) y qué mapa. Nada más: ni la IP ni el navegador. No cuentan la vista previa que hace Telegram al
 //     mandar el enlace (TelegramBot) ni las peticiones HEAD.
-//   - «Referrer-Policy: no-referrer»: al abrir un aviso desde el mapa, el portal no ve la dirección con la clave.
+//   - «Referrer-Policy: strict-origin»: al abrir un aviso desde el mapa, el portal ve solo el dominio, nunca la
+//     dirección con la clave. No «no-referrer»: los servidores de teselas de OpenStreetMap bloquean («Access blocked»,
+//     30-nov) las peticiones sin Referer.
 //
 // Configuración (Cloudflare → Workers & Pages → mapas → Settings):
 //   Secretos:  MAPA_CLAVES  JSON {"<clave>": "<quién>"}, p. ej. {"k3J…": "piloto", "Zx9…": "admin"}. Claves de 24
@@ -62,7 +64,7 @@ export default {
         "content-type": TIPOS[ext] || "application/octet-stream",
         "cache-control": "private, max-age=600",
         "x-robots-tag": "noindex, nofollow",
-        "referrer-policy": "no-referrer",
+        "referrer-policy": "strict-origin",
       },
     });
   },
