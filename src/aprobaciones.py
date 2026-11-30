@@ -30,10 +30,14 @@ def _r2():
     if not all(os.environ.get(v) for v in CLAVES):
         return None
     import boto3
+    from botocore.config import Config
+    # Como almacen.REINTENTOS (este trabajo solo instala boto3): R2 da a veces un 500 pasajero
     s3 = boto3.client("s3", region_name="auto",
                       endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
                       aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
-                      aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"])
+                      aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+                      config=Config(retries={"max_attempts": 10, "mode": "standard"}, connect_timeout=30,
+                                    read_timeout=120))
     return s3, os.environ["R2_BUCKET"]
 
 
