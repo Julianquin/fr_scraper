@@ -136,7 +136,8 @@ class DireccionNoEncontrada(BarrioNoEncontrado):
         if r["estado"] == "no":
             return (f"❓ Informe de precio: no encontré «{d}» en el catastro de Cali."
                     + (f" ¿Es alguna de estas?\n{lista(r['sugerencias'])}\n" if r["sugerencias"] else "\n")
-                    + "Vuelve a lanzarlo con la dirección como sale en el recibo del predial, o con el barrio.")
+                    + "Vuelve a lanzarlo con la dirección como sale en el recibo del predial. Si es una urbanización "
+                      "nueva, añade detrás, tras una coma, el enlace de Google Maps del edificio y di el área en m².")
         if r["estado"] == "casas":
             areas = " y ".join(f"{c['area']:.0f} m²" for c in r["casas"][:4])
             return (f"❓ Informe de precio: en «{d}» el catastro tiene {len(r['casas'])} casas o construcciones ({areas}). "
@@ -151,10 +152,13 @@ class DireccionNoEncontrada(BarrioNoEncontrado):
 def ficha_por_direccion(direccion: str, tipo: str | None, m2: float | None, habitaciones: float | None = None,
                         banos: float | None = None, estrato: float | None = None, parqueaderos: float | None = None,
                         piso: float | None = None, antiguedad: int | None = None, administracion: float | None = None,
-                        descripcion: str = "") -> pd.Series:
+                        descripcion: str = "", ubicacion: str | None = None) -> pd.Series:
     """La ficha de un inmueble de Cali por su dirección (E9.3): el catastro da el punto (el de su manzana), el tipo
     y, si se dice la unidad, el área construida; lo que escribe el agente manda, salvo el tipo si el catastro dice
-    otro (una casa no se compara con apartamentos). Sin la unidad, hace falta el área."""
+    otro (una casa no se compara con apartamentos). Sin la unidad, hace falta el área.
+
+    `ubicacion` (un enlace de Google Maps, unas coordenadas o un barrio) es el punto cuando el catastro no lo tiene:
+    la dirección está pero su manzana no está en el mapa (urbanizaciones nuevas), o no está (entonces, con el área)."""
     from src import catastro_cali
     predios = catastro_cali.leer("predios")
     if predios is None or "dir_base" not in predios:
@@ -162,8 +166,17 @@ def ficha_por_direccion(direccion: str, tipo: str | None, m2: float | None, habi
                          f"{catastro_cali.VERSION}): el canal lo rehace de madrugada, o python -m src.catastro_cali actualizar")
     r = catastro_cali.buscar(direccion, predios)
     predio = r.get("predio")
+    if r["estado"] == "no" and ubicacion and m2:     # no está en el catastro: por el punto que se da, como una ficha a mano
+        f = ficha_manual("Cali", tipo or "Apartamento", m2, habitaciones, banos, estrato, ubicacion, None, None,
+                         parqueaderos, piso, antiguedad, administracion, descripcion)
+        f["catastro"], f["direccion"] = None, direccion
+        f["nota_catastro"] = "La dirección no está en el catastro de Cali: se ubicó con el punto que se indicó."
+        return f
     if r["estado"] in ("no", "varias") or (r["estado"] in ("edificio", "casas") and not m2):
         raise DireccionNoEncontrada(direccion, r)
+    sin_punto = pd.isna(r.get("lat")) or pd.isna(r.get("lon"))
+    if sin_punto and not ubicacion:
+        raise SinUbicacion(direccion, r)
     notas = []
     del_catastro = ({"apartamento": "Apartamento", "casa": "Casa"}.get(predio["tipo"]) if predio
                     else "Casa" if r["estado"] == "casas" else None)
@@ -173,8 +186,13 @@ def ficha_por_direccion(direccion: str, tipo: str | None, m2: float | None, habi
     tipo = tipo or del_catastro or "Apartamento"
     if not m2:
         m2 = predio["area"]
-    f = ficha_manual("Cali", tipo, m2, habitaciones, banos, estrato, None, r["lat"], r["lon"], parqueaderos, piso,
-                     antiguedad, administracion, descripcion)
+    if sin_punto:
+        notas.append("El catastro no tiene la ubicación de esta dirección: se usó el punto que se indicó.")
+        f = ficha_manual("Cali", tipo, m2, habitaciones, banos, estrato, ubicacion, None, None, parqueaderos, piso,
+                         antiguedad, administracion, descripcion)
+    else:
+        f = ficha_manual("Cali", tipo, m2, habitaciones, banos, estrato, None, r["lat"], r["lon"], parqueaderos, piso,
+                         antiguedad, administracion, descripcion)
     f["catastro"], f["direccion"] = r, (predio or {}).get("direccion") or r["direccion"]
     f["nota_catastro"] = " ".join(notas)
     return f
@@ -185,6 +203,16 @@ COORDS = [re.compile(r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)"),
           re.compile(r"[?&](?:q|ll|query|destination)=(-?\d+\.\d+)(?:,|%2C)\s*(-?\d+\.\d+)"),
           re.compile(r"@(-?\d+\.\d+),(-?\d+\.\d+)"),
           re.compile(r"^\s*\(?(-?\d{1,2}\.\d+)\s*[,;\s]\s*(-?\d{1,3}\.\d+)\)?\s*$")]
+
+
+class SinUbicacion(DireccionNoEncontrada):
+    """La dirección está en el catastro, pero su manzana no está en el mapa (urbanizaciones nuevas: el 29-nov, CL 60 A
+    # 120 - 64 y sus vecinas): sin punto no hay similares cerca. Hace falta el enlace de Google Maps o el barrio."""
+
+    def mensaje(self) -> str:
+        return (f"❓ Informe de precio: «{self.direccion}» está en el catastro, pero sin ubicación en el mapa (una "
+                f"urbanización nueva). Vuelve a lanzarlo con la dirección y, tras una coma, el enlace de Google Maps "
+                f"del edificio: «{self.direccion}, https://maps.app.goo.gl/…».")
 
 
 def coordenadas(texto: str | None, ciudad: str) -> tuple[float, float] | None:
@@ -937,7 +965,8 @@ if __name__ == "__main__":
     p.add_argument("--barrio", help="nombre del barrio, o sus coordenadas («3.3712, -76.5321»), o un enlace de Google "
                                     "Maps, o (en Cali) la dirección")
     p.add_argument("--direccion", help="(Cali) la dirección, con la torre y el apartamento si es un edificio: "
-                                       "«KR 98 B # 48 - 127 TO 3 AP 436»; el punto, el tipo y el área salen del catastro")
+                                       "«KR 98 B # 48 - 127 TO 3 AP 436»; el punto, el tipo y el área salen del catastro "
+                                       "(si es una urbanización nueva, con el enlace de Google Maps detrás, tras una coma)")
     p.add_argument("--lat", type=float)
     p.add_argument("--lon", type=float)
     p.add_argument("--parqueaderos", type=float)
@@ -948,8 +977,13 @@ if __name__ == "__main__":
     p.add_argument("--enviar", choices=["admin", "agentes"], help="lo envía por Telegram")
     a = p.parse_args()
     from src import catastro_cali
-    if not a.direccion and a.barrio and catastro_cali.es_direccion(a.barrio):   # el formulario tiene un solo campo
-        a.direccion = a.barrio
+    ubicacion = None                    # el formulario tiene un solo campo: la dirección, y detrás, quizá, el enlace
+    if a.direccion:
+        a.direccion, ubicacion = zonas.separar_ubicacion(a.direccion)
+    elif a.barrio:
+        texto, punto = zonas.separar_ubicacion(a.barrio)
+        if catastro_cali.es_direccion(texto):
+            a.direccion, ubicacion = texto, punto
     if a.aviso:
         ficha = ficha_de_aviso(a.aviso)
     elif a.direccion or (a.tipo and a.m2):
@@ -960,7 +994,7 @@ if __name__ == "__main__":
             if a.direccion:
                 ficha = ficha_por_direccion(a.direccion, a.tipo, a.m2, a.habitaciones, a.banos, a.estrato,
                                             a.parqueaderos, a.piso, ANTIGUEDAD.get(a.antiguedad), a.administracion,
-                                            a.descripcion)
+                                            a.descripcion, ubicacion)
             else:
                 ficha = ficha_manual(ciudad, a.tipo, a.m2, a.habitaciones, a.banos, a.estrato, a.barrio, a.lat, a.lon,
                                      a.parqueaderos, a.piso, ANTIGUEDAD.get(a.antiguedad), a.administracion,
