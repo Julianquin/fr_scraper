@@ -145,12 +145,18 @@ def features_servicios(df: pd.DataFrame, pois: pd.DataFrame | None = None) -> pd
         g = grupos.get(cat)
         if g is None or g.empty:
             continue
+        out[f"dist_{cat}_km"] = np.nan
+        if not ok.any():                # ninguno con coordenadas (4-dic: bajadas de Metrocuadrado sin punto): vacías
+            continue
         arbol = BallTree(np.radians(g[["lat", "lon"]].to_numpy()), metric="haversine")
         d = arbol.query(coords, k=1)[0][:, 0] * RADIO_TIERRA_KM
         out.loc[ok, f"dist_{cat}_km"] = np.minimum(d, DIST_MAX_KM)
     for cat in CONTEOS_500M:
         g = grupos.get(cat)
         if g is None or g.empty:
+            continue
+        out[f"n_{cat}_500m"] = np.nan
+        if not ok.any():
             continue
         arbol = BallTree(np.radians(g[["lat", "lon"]].to_numpy()), metric="haversine")
         out.loc[ok, f"n_{cat}_500m"] = arbol.query_radius(coords, r=0.5 / RADIO_TIERRA_KM, count_only=True)
