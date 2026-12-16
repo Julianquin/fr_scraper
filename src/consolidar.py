@@ -56,6 +56,9 @@ Metrocuadrado (`--raiz m2_venta`, src/metrocuadrado_http.py): mismas reglas y es
 que todo lo nuevo desde el barrido anterior cuenta como alta (con ~99% de cobertura, el ~1% variable
 puede colarse como alta).
 
+Ciencuadras (`--raiz cc_venta`, src/ciencuadras_http.py): mismas reglas y estado propio (data/estado_cc_venta/).
+Sí publica la fecha. Los primeros días se carga por partes: sin cobertura completa no se cuentan ausencias.
+
 Uso:
     python -m src.consolidar --fecha 2026-10-27 [--subir]   # un barrido (el CI, tras juntar)
     python -m src.consolidar --bajar                         # solo trae el estado de R2
@@ -76,7 +79,7 @@ from src.config import BASE_DIR
 from src.fincaraiz_http import guardar_parquet
 from src.scraper_http import RAICES, carpetas
 
-RAICES_ESTADO = (*RAICES, "m2_venta")       # m2_venta: Metrocuadrado (src/metrocuadrado_http.py)
+RAICES_ESTADO = (*RAICES, "m2_venta", "cc_venta")   # Metrocuadrado y Ciencuadras (src/{metrocuadrado,ciencuadras}_http.py)
 
 
 class Rutas(NamedTuple):
@@ -587,7 +590,7 @@ if __name__ == "__main__":
     p.add_argument("--reconstruir", action="store_true", help="rehace todo con los barridos locales")
     p.add_argument("--bajar", action="store_true", help="trae el estado actual de R2 antes de aplicar")
     p.add_argument("--subir", action="store_true", help="sube el estado y el historial del día a R2")
-    p.add_argument("--raiz", choices=RAICES_ESTADO, default="venta", help="venta, arriendo o m2_venta")
+    p.add_argument("--raiz", choices=RAICES_ESTADO, default="venta", help="venta, arriendo, m2_venta o cc_venta")
     p.add_argument("--corregir-republicados", metavar="DESDE",
                    help="corrección única: aplica la regla de republicados a lo consolidado desde DESDE")
     a = p.parse_args()
