@@ -106,7 +106,7 @@ def quien_publica(sel: pd.DataFrame, avisos: pd.DataFrame) -> pd.Series:
     el mismo inmueble en el registro único). Particular: Metrocuadrado lo marca «Persona natural», o en FincaRaíz el
     anunciante tiene 1 o 2 avisos en todo el país y su nombre no es de empresa (FincaRaíz no lo marca: es una pista)."""
     from src.consolidar import rutas
-    nombres, particular = {}, set()
+    nombres, particular, con_nombre = {}, set(), set()
     for portal, raiz in unificar.PORTALES.items():
         cols = ["id_inmueble", "anunciante", "anunciante_id", "estado_aviso"] + (["tipo_anunciante"] if portal == "metrocuadrado" else [])
         a = pd.read_parquet(rutas(raiz).avisos, columns=cols)
@@ -114,6 +114,7 @@ def quien_publica(sel: pd.DataFrame, avisos: pd.DataFrame) -> pd.Series:
         clave = portal + ":" + a["id_inmueble"].astype(str)
         nombre = a["anunciante"].fillna("").map(_clave_anunciante)
         nombres.update(zip(clave, nombre.where(nombre != "", a["anunciante_id"].astype(str))))
+        con_nombre.update(clave[nombre != ""])
         if portal == "metrocuadrado":
             particular.update(clave[a["tipo_anunciante"].eq("Persona natural")])
         else:
@@ -125,7 +126,10 @@ def quien_publica(sel: pd.DataFrame, avisos: pd.DataFrame) -> pd.Series:
     def texto(id_fr: str) -> str:
         clave = f"fincaraiz:{id_fr}"
         claves = claves_de.get(grupo.get(clave), [clave])
-        quienes = {nombres.get(k, k) for k in claves}
+        # Uno de los portales ya no dice quién publica (visto el 16-dic: 0 de 13.000 avisos recientes con nombre): su copia
+        # no cuenta como otro anunciante si ya hay uno con nombre. Contándola, la misma inmobiliaria en los dos portales
+        # salía como «2 anunciantes» (181 de 646 para captar en Cali; con varias de verdad, 30)
+        quienes = {nombres.get(k, k) for k in claves if k in con_nombre} or {nombres.get(k, k) for k in claves}
         hay_particular = any(k in particular for k in claves)
         if len(quienes) == 1:
             return "Particular" if hay_particular else "1 inmobiliaria"
