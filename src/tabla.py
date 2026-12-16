@@ -83,6 +83,7 @@ def datos(ciudad: str, hasta: pd.Timestamp) -> pd.DataFrame:
     v = _por_partes(v, pool, lambda c, p: op.calificar(p, c, hist))
     v = _por_partes(v, rentabilidad.arriendos(ciudad), rentabilidad.estimar)
     v = op.con_modelo(v)
+    v = rentabilidad.con_tipicas(v)         # y lo que rinde su zona: casi todas con rentabilidad, y con menos error
 
     # El mismo inmueble en el otro portal (también los de Jamundí y Yumbo, cada uno con su registro)
     v["m2_precio"], v["m2_url"] = np.nan, None
@@ -177,6 +178,7 @@ def a_json(v: pd.DataFrame, ciudad: str, fecha: str) -> dict:
             "baja": _num(v["baja"], 1, 100), "baja_dias": _num(v["baja_dias"]),
             "baja_antes": _num(v["baja_antes"], 3, 1e-6), "n_bajadas": _num(v["n_bajadas"]),
             "rentab": _num(v["rentab_bruta"], 1, 100), "canon": _num(v["canon_est"], 2, 1e-6),
+            "canon_zona": (v["metodo_arr"] == "tipica").astype(int).tolist(), "arr_n": _num(v["n_arr"]),
             "avisos": _num(v["n_avisos"]), "dom": [e[0] for e in enlaces], "ruta": [e[1] for e in enlaces],
             "otro_dom": [e[0] for e in otros], "otro_ruta": [e[1] for e in otros],
             "otro_precio": _num(v["m2_precio"], 3, 1e-6),
@@ -325,7 +327,7 @@ function fila(i) {
     `<td data-t="Frente al modelo">${frente(C.mod[i])}<span>${C.mod_precio[i] === null ? "" : "estima " + mill(C.mod_precio[i])}</span></td>` +
     `<td data-t="Publicada hace">${tiempo(i)}${C.republicada[i] ? "<span>republicada</span>" : ""}</td>` +
     `<td data-t="Última bajada"${C.baja[i] === null ? ' class="sin"' : ""}>${C.baja[i] === null ? "–" : `<b>${num(C.baja[i], 1)} %</b><span>hace ${C.baja_dias[i]} d</span>`}</td>` +
-    `<td data-t="Rentabilidad"${C.rentab[i] === null ? ' class="sin"' : ""}>${C.rentab[i] === null ? "–" : num(C.rentab[i], 1) + " %"}</td>` +
+    `<td data-t="Rentabilidad"${C.rentab[i] === null ? ' class="sin"' : ""}>${C.rentab[i] === null ? "–" : num(C.rentab[i], 1) + " %" + (C.canon_zona[i] ? "<span>aproximada</span>" : "")}</td>` +
     `<td class="ver">${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">Ver aviso ↗</a>` : ""}</td></tr>`;
 }
 function ficha(i) {
@@ -336,7 +338,8 @@ function ficha(i) {
     ["de su barrio", "a menos de 1 km", "de su comuna"][C.sim_donde[i]] + `, confianza ${["alta", "media", "baja"][C.conf[i]]}.`);
   if (C.mod_precio[i] !== null) dato("Nuestro modelo", `Estima ${mill(C.mod_precio[i])}; su rango va de ${mill(C.mod_p10[i])} a ${mill(C.mod_p90[i])}.`);
   if (C.baja[i] !== null) dato("Bajó de precio", `De ${mill(C.baja_antes[i])} a ${mill(C.precio[i])} hace ${C.baja_dias[i]} día${C.baja_dias[i] === 1 ? "" : "s"}.` + (C.n_bajadas[i] > 1 ? ` Ya son ${C.n_bajadas[i]} bajadas.` : ""));
-  if (C.canon[i] !== null) dato("Si se arrienda", `Unos ${mill(C.canon[i], 1)} al mes: ${num(C.rentab[i], 1)} % bruto al año, antes de gastos.`);
+  if (C.canon[i] !== null) dato("Si se arrienda", `Unos ${mill(C.canon[i], 1)} al mes: ${num(C.rentab[i], 1)} % bruto al año, antes de gastos. ` +
+    (C.canon_zona[i] ? "No hay arriendos parecidos cerca: es una aproximación con lo que rinden las viviendas de su zona." : `Sale de ${C.arr_n[i]} arriendos parecidos y de lo que rinden las viviendas de su zona.`));
   if (c) dato("Cuota aproximada", `${mill(C.precio[i] * c.cuota, 1)} al mes en pesos` + (c.cuota_uvr ? ` o desde ${mill(C.precio[i] * c.cuota_uvr, 1)} en UVR` : "") + ` (${num(c.financiado * 100)} % a ${c.años} años).`);
   if (C.vista[i] & 1 && C.dias[i] > 120) dato("Antes de llamar", "Lleva más de 4 meses pidiendo poco. Confirme que sigue en venta y pregunte por qué no se ha vendido.");
   const s = C.similares[i], otro = enlace(C.otro_dom[i], C.otro_ruta[i]), av = [];
@@ -395,7 +398,7 @@ async function excel() {
       "Precio pedido (millones)": C.precio[i], "Millones por m²": r(C.precio[i] / C.m2[i], 2),
       "% bajo sus similares": C.sim[i], "Número de similares": C.sim_n[i], "Confianza": C.sim[i] === null ? null : ["Alta", "Media", "Baja"][C.conf[i]],
       "% bajo el modelo": C.mod[i], "Estimado del modelo (millones)": C.mod_precio[i], "Días publicada": C.dias[i], "¿Al menos?": C.al_menos[i] ? "Sí" : null,
-      "% última bajada": C.baja[i], "Rentabilidad bruta %": C.rentab[i], "Arriendo estimado (millones)": C.canon[i], "Revisar": C.ojo[i], "Aviso": enlace(C.dom[i], C.ruta[i])}));
+      "% última bajada": C.baja[i], "Rentabilidad bruta %": C.rentab[i], "Arriendo estimado (millones)": C.canon[i], "Arriendo según": C.canon[i] === null ? null : C.canon_zona[i] ? "Solo la zona (aproximado)" : "Arriendos parecidos y la zona", "Revisar": C.ojo[i], "Aviso": enlace(C.dom[i], C.ruta[i])}));
     const h = XLSX.utils.json_to_sheet(filas), rango = XLSX.utils.decode_range(h["!ref"]), u = rango.e.c;
     for (let f = 1; f <= rango.e.r; f++) { const c = h[XLSX.utils.encode_cell({r: f, c: u})]; if (c && c.v) { c.l = {Target: c.v}; c.v = "Ver aviso"; } }
     h["!autofilter"] = {ref: h["!ref"]}; h["!cols"] = Object.keys(filas[0]).map(k => ({wch: Math.max(12, k.length + 2)})); h["!cols"][1].wch = 30; h["!cols"][2].wch = 24;
@@ -415,7 +418,7 @@ fetch("datos/oportunidades.json").then(r => { if (!r.ok) throw 0; return r.json(
   $("f-orden").innerHTML = Object.entries(ORDENES).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("");
   const c = D.credito;
   $("pie").innerHTML = "<div>Precios pedidos en avisos públicos, no de cierre. Es una herramienta para priorizar, no un avalúo: verifique siempre el inmueble y su documentación.</div>" +
-    "<div>Similares: viviendas en venta del mismo tipo y estrato, con área parecida (±30 %) y hasta una habitación de diferencia. Su promedio es el valor del medio, que no se deja llevar por los avisos con precios extremos. Hay avisos sin fecha de publicación: en ellos, «más de» cuenta desde que los vemos.</div>" +
+    "<div>Similares: viviendas en venta del mismo tipo y estrato, con área parecida (±30 %) y hasta una habitación de diferencia. Su promedio es el valor del medio, que no se deja llevar por los avisos con precios extremos. El arriendo se estima con los que están publicados y los que salieron en los últimos 3 meses; son cánones pedidos. Hay avisos sin fecha de publicación: en ellos, «más de» cuenta desde que los vemos.</div>" +
     (c ? `<div>Cuota con las tasas promedio del crédito de vivienda: ${num(c.tasa * 100, 1)} % E.A. en pesos${c.tasa_uvr ? ` y ${num(c.tasa_uvr * 100, 1)} % E.A. + UVR` : ""}. Fuente: Superintendencia Financiera.</div>` : "");
   $("vistas").addEventListener("click", e => { const b = e.target.closest("button"); if (b) elegir(+b.dataset.v); });
   let espera; $("filtros").addEventListener("input", () => { clearTimeout(espera); espera = setTimeout(filtrar, 150); });

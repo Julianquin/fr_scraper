@@ -43,7 +43,10 @@ import json
 import math
 import re
 import time
+from pathlib import Path
+from statistics import median
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -148,12 +151,31 @@ def _caracteristicas(a: dict) -> dict[str, str]:
     return out
 
 
+def ubicacion(a: dict) -> tuple[float | None, float | None, str | None]:
+    """(latitud, longitud, origen) de un aviso. Hasta el 27-nov el portal daba las del inmueble (`localizacion`:
+    'aviso'). Desde el 28-nov da solo los sitios que tiene cerca (`geopoints`: una parada, un supermercado…): la
+    mediana de esos puntos lo sitúa a ~160 m (3 de cada 4, a menos de 340; 249 avisos con ubicación conocida, 16-dic):
+    'cercana'. Con menos de 3 sitios, sin ubicación (irá a su barrio: zonas.corregir_ubicacion)."""
+    loc = a.get("localizacion") or {}
+    try:
+        lat, lon = float(loc.get("lat") or 0), float(loc.get("lon") or 0)
+        if lat and lon:
+            return lat, lon, "aviso"
+        puntos = [(float(p["latitude"]), float(p["longitude"])) for p in a.get("geopoints") or []
+                  if p.get("latitude") and p.get("longitude")]
+    except (TypeError, ValueError):
+        return None, None, None
+    if len(puntos) < 3:
+        return None, None, None
+    return median(p[0] for p in puntos), median(p[1] for p in puntos), "cercana"
+
+
 def aplanar(a: dict) -> dict:
     """Un aviso de Metrocuadrado → el esquema del barrido de FincaRaíz (+ `portal`, `tipo_anunciante`,
     `antiguedad_texto`). Sin teléfonos ni WhatsApp."""
     c = _caracteristicas(a)
     datos = a.get("data") or {}
-    loc = a.get("localizacion") or {}
+    lat, lon, origen = ubicacion(a)
     etiquetas = [e for e in (a.get("mestadoinmueble"), "Proyecto" if a.get("mnombreproyecto") or a.get("badge") else None,
                              a.get("tipovivienda")) if e]
     fila = {
@@ -174,8 +196,8 @@ def aplanar(a: dict) -> dict:
         "piso": c.get("nroPiso"),
         "antiguedad": None,
         "estado": a.get("mestadoinmueble"),
-        "latitud": loc.get("lat"),
-        "longitud": loc.get("lon"),
+        "latitud": lat,
+        "longitud": lon,
         "departamento": None,
         "ciudad": (a.get("mciudad") or {}).get("nombre"),
         "localidad": None,
@@ -195,15 +217,50 @@ def aplanar(a: dict) -> dict:
         "barrio_catalogo": (a.get("mbarrio") or "").strip() or None,
         "tipo_anunciante": a.get("OwnerType"),
         "antiguedad_texto": c.get("tiempoConstruido"),
+        "ubicacion_origen": origen,
     }
     for k in NUMERICOS:
         try:
             fila[k] = float(fila[k]) if fila[k] not in (None, "", "NA") else None
         except (TypeError, ValueError):
             fila[k] = None
-    if not (fila["latitud"] and fila["longitud"]):            # ~7% viene con 0,0: sin ubicación
-        fila["latitud"] = fila["longitud"] = None
     return fila
+
+
+def conservar(previo: pd.DataFrame, hoy_: pd.DataFrame) -> pd.DataFrame:
+    """La ubicación propia de los avisos de hoy que ya la tenían (el portal dejó de darla el 28-nov): vale más que la
+    'cercana'. La usa consolidar antes de guardar; los dos con el id en el índice. El nombre de quien publica, que
+    también dejó de dar, no se recupera: era la persona de contacto de la inmobiliaria."""
+    h = hoy_.copy()
+    p = previo.reindex(h.index)
+    if "ubicacion_origen" not in h:
+        h["ubicacion_origen"] = None
+    origen = previo["ubicacion_origen"] if "ubicacion_origen" in previo else pd.Series("aviso", index=previo.index)
+    buena = p["latitud"].notna() & origen.reindex(h.index).fillna("aviso").eq("aviso") & h["ubicacion_origen"].ne("aviso")
+    h.loc[buena, ["latitud", "longitud"]] = p.loc[buena, ["latitud", "longitud"]].to_numpy()
+    h.loc[buena, "ubicacion_origen"] = "aviso"
+    return h
+
+
+def recuperar(crudo: Path, subir: bool = False) -> None:
+    """Una vez (16-dic): devuelve al estado las ubicaciones que se borraron desde el 28-nov, con el último crudo que las
+    traía (el del 26-nov, que R2 borra a los 30 días)."""
+    from src.almacen import COMPRESION
+    from src.consolidar import rutas
+    r = rutas(RAIZ)
+    estado = pd.read_parquet(r.avisos)
+    viejo = pd.read_parquet(crudo).drop_duplicates("id_inmueble")
+    viejo.index = viejo["id_inmueble"].astype(str)
+    e = estado.set_index(estado["id_inmueble"].astype(str))
+    antes = e["latitud"].notna().sum()
+    if "ubicacion_origen" not in e:
+        e["ubicacion_origen"] = np.where(e["latitud"].notna(), "aviso", None)
+    e = conservar(viejo, e).reset_index(drop=True)
+    print(f"Con ubicación: {antes:,} → {e['latitud'].notna().sum():,} (de {len(e):,})")
+    guardar_parquet(e, r.avisos, compression=COMPRESION)
+    if subir:
+        from src import almacen
+        almacen.subir_archivo(r.avisos, f"{r.r2}/avisos.parquet")
 
 
 class Barrido:
@@ -493,7 +550,12 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--solo", type=int, help="solo las N unidades más chicas del grupo (pruebas)")
     j = sub.add_parser("juntar")
     j.add_argument("--subir", action="store_true")
+    u = sub.add_parser("recuperar", help="una vez: las ubicaciones perdidas desde el 28-nov")
+    u.add_argument("--crudo", type=Path, required=True)
+    u.add_argument("--subir", action="store_true")
     args = p.parse_args(argv)
+    if args.accion == "recuperar":
+        return recuperar(args.crudo, args.subir)
 
     edad = edad_plan_anterior() if args.accion == "plan" and args.respaldo and args.cada else None
     if edad is not None and edad < args.cada:

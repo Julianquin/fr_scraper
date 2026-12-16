@@ -12,6 +12,10 @@ Arriendos que no sirven de comparable (otro mercado, con canon más alto):
   - amoblados: amenidad "Amoblado" o "amoblado/amueblado" en la descripción
   - por días, temporada o vacacional (en la descripción)
 
+Desde el 16-dic cuentan también los que salieron del mercado en los últimos DIAS_RETIRADOS días (`activo` False):
+duran ~26 días publicados, así que son tantos como los activos, y su canon es el último que se pidió antes de salir. No
+son oferta: lo que cuenta arriendos disponibles filtra por `activo`.
+
 Son cánones PEDIDOS, no pagados, y la rentabilidad es bruta: no descuenta administración,
 impuestos, vacancia ni comisiones.
 
@@ -43,6 +47,7 @@ from src.viz_map import limpiar_ciudad
 OUT_DIR = BASE_DIR / "reports" / "rentabilidad"
 MIN_COMPS = 5           # arriendos comparables mínimos (hay ~6 veces menos arriendos que ventas)
 CANON_MIN = 300_000     # menos que esto es un error o una habitación
+DIAS_RETIRADOS = 90     # los que salieron hace menos que esto también sirven de comparable
 _AMOBLADO = re.compile(r"\bamoblad|\bamueblad", re.I)
 _TEMPORAL = re.compile(r"por d[ií]as|por noche|temporada|vacacion|airbnb|\bturist", re.I)
 
@@ -62,9 +67,13 @@ def motivo_exclusion(a: pd.DataFrame) -> pd.Series:
 
 
 def arriendos(ciudad: str) -> pd.DataFrame:
-    """Arriendos de vivienda activos de la ciudad, limpios, con zona oficial y `motivo_exclusion`.
-    `precio_m2` es el canon por m²."""
-    todos = fuente_http.dataset_activo("arriendo")
+    """Arriendos de vivienda de la ciudad, limpios, con zona oficial y `motivo_exclusion`: los activos y los retirados
+    hace poco (`activo` dice cuál es cuál). `precio_m2` es el canon por m²."""
+    activos = fuente_http.dataset_activo("arriendo").assign(activo=True)
+    salidos = fuente_http.dataset_activo("arriendo", retirados=True).assign(activo=False)
+    if len(salidos):
+        salidos = salidos[salidos["fecha_baja"] >= salidos["fecha_baja"].max() - pd.Timedelta(days=DIAS_RETIRADOS)]
+    todos = pd.concat([activos, salidos.sort_values("fecha_baja", ascending=False)], ignore_index=True)
     a = limpiar_ciudad(todos, ciudad, precio_min=CANON_MIN)
     for municipio in zonas.EXTENSION.get(ciudad, []):        # Jamundí y Yumbo con Cali (E10): sus barrios del portal
         try:
@@ -76,7 +85,10 @@ def arriendos(ciudad: str) -> pd.DataFrame:
     for c in ["Estrato", "Habitaciones"]:
         a[c] = pd.to_numeric(a[c], errors="coerce")
     a["motivo_exclusion"] = motivo_exclusion(a)
-    return a.reset_index(drop=True)
+    # Un retirado que es el mismo inmueble que otro arriendo (vuelto a publicar): un solo voto, el del más reciente
+    ficha = pd.DataFrame({"p": a["Precio"].round(), "m": a["Area_m2"].round(), "h": a["Habitaciones"],
+                          "y": a["Latitud"].round(2), "x": a["Longitud"].round(2), "t": a["Tipo_propiedad"]})
+    return a[a["activo"] | ~ficha.duplicated()].reset_index(drop=True)
 
 
 def estimar(ventas: pd.DataFrame, arr: pd.DataFrame, minimo: int = MIN_COMPS) -> pd.DataFrame:
@@ -164,6 +176,40 @@ def con_tipica(r: pd.Series, venta_modelo: float, ventas: pd.DataFrame, arr: pd.
     r["rentab_p25"], r["rentab_p75"] = (canon * f * 12 / r["Precio"] for f in rango)
     r["canon_p25"], r["canon_p75"] = (canon * f for f in rango)
     return r
+
+
+def con_tipicas(v: pd.DataFrame) -> pd.DataFrame:
+    """`con_tipica` para todo un mercado de una vez (src/tabla.py): `v` son todas las viviendas en venta, ya con
+    estimar() y con el precio del modelo (`modelo_precio`). La típica de cada una es la mediana de la rentabilidad de
+    las de su tipo a menos de RADIO_TIPICA_KM (sin ella; si no llegan a MIN_TIPICA, las de su estrato). Mismas reglas:
+    con similares, la media geométrica de los dos cánones ('mezcla'); sin ellos, el de la típica ('tipica', confianza
+    baja). La rentabilidad, al precio que pide cada una."""
+    from scipy.spatial import cKDTree
+    v = v.copy()
+    r = v["rentab_bruta"].where(v["rentab_bruta"].between(0.01, 0.3))
+    tip = pd.Series(np.nan, index=v.index)
+    for _, g in v.groupby("Tipo_propiedad"):
+        con = g[r[g.index].notna()]
+        por_estrato = r[con.index].groupby(con["Estrato"]).agg(["median", "size"])
+        tip[g.index] = g["Estrato"].map(por_estrato.loc[por_estrato["size"] >= MIN_TIPICA, "median"]).to_numpy()
+        con, sitio = con.dropna(subset=["Latitud"]), g.dropna(subset=["Latitud"])
+        if len(con) < MIN_TIPICA or sitio.empty:
+            continue
+        km = lambda d: np.c_[d["Latitud"] * 110.54, d["Longitud"] * 111.32 * np.cos(np.radians(sitio["Latitud"].median()))]
+        valores, propio = r[con.index].to_numpy(), {i: k for k, i in enumerate(con.index)}
+        for i, cerca in zip(sitio.index, cKDTree(km(con)).query_ball_point(km(sitio), RADIO_TIPICA_KM)):
+            cerca = [k for k in cerca if k != propio.get(i)]
+            if len(cerca) >= MIN_TIPICA:
+                tip[i] = np.median(valores[cerca])
+    canon_t = v["modelo_precio"] * tip / 12
+    similares = v["canon_est"].notna()
+    v["rentab_tipica"] = tip
+    v["metodo_arr"] = np.select([similares & canon_t.notna(), similares, canon_t.notna()],
+                                ["mezcla", "similares", "tipica"], default=None)
+    v["canon_est"] = np.sqrt(v["canon_est"] * canon_t).where(v["metodo_arr"] == "mezcla", v["canon_est"].fillna(canon_t))
+    v.loc[v["metodo_arr"] == "tipica", "confianza_arr"] = "Baja"
+    v["rentab_bruta"] = v["canon_est"] * 12 / v["Precio"]
+    return v
 
 
 def texto(r: pd.Series) -> str | None:

@@ -304,6 +304,9 @@ def consolidar(fecha: str, raiz: str = "venta") -> dict:
         ausencias_contadas, cobertura, anunciantes = False, None, {}
     else:
         previo = previo.set_index("id_inmueble")
+        if raiz == "m2_venta":                          # la ubicación, que el portal dejó de dar el 28-nov
+            from src.metrocuadrado_http import conservar
+            hoy = conservar(previo, hoy)
         if "baja_dada" not in previo:                   # estado anterior al 14-nov: se rellena una vez
             previo["baja_dada"], reaparece_regla_previa = _rellenar_bajas_dadas(previo, r, meta.get("acumulado_desde"))
         vistos = hoy.index

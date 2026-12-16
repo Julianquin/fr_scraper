@@ -114,7 +114,8 @@ def quien_publica(sel: pd.DataFrame, avisos: pd.DataFrame) -> pd.Series:
         clave = portal + ":" + a["id_inmueble"].astype(str)
         nombre = a["anunciante"].fillna("").map(_clave_anunciante)
         nombres.update(zip(clave, nombre.where(nombre != "", a["anunciante_id"].astype(str))))
-        con_nombre.update(clave[nombre != ""])
+        if portal == "fincaraiz":
+            con_nombre.update(clave[nombre != ""])
         if portal == "metrocuadrado":
             particular.update(clave[a["tipo_anunciante"].eq("Persona natural")])
         else:
@@ -126,9 +127,9 @@ def quien_publica(sel: pd.DataFrame, avisos: pd.DataFrame) -> pd.Series:
     def texto(id_fr: str) -> str:
         clave = f"fincaraiz:{id_fr}"
         claves = claves_de.get(grupo.get(clave), [clave])
-        # Uno de los portales ya no dice quién publica (visto el 16-dic: 0 de 13.000 avisos recientes con nombre): su copia
-        # no cuenta como otro anunciante si ya hay uno con nombre. Contándola, la misma inmobiliaria en los dos portales
-        # salía como «2 anunciantes» (181 de 646 para captar en Cali; con varias de verdad, 30)
+        # En Metrocuadrado el nombre es el de la persona de contacto (y desde el 28-nov, ninguno): su copia no cuenta como
+        # otro anunciante si el inmueble está en FincaRaíz, que da el de la inmobiliaria. Contándola, la misma inmobiliaria
+        # en los dos portales salía como «2 anunciantes» (181 de 646 para captar en Cali; con varias de verdad, 30)
         quienes = {nombres.get(k, k) for k in claves if k in con_nombre} or {nombres.get(k, k) for k in claves}
         hay_particular = any(k in particular for k in claves)
         if len(quienes) == 1:
@@ -207,7 +208,7 @@ def datos(ciudad: str = "Cali", fecha: str | None = None, dias: int = 7) -> dict
     inm["precio_m2"] = inm["precio_mediano"] / inm["m2"].where(inm["m2"] > 10)
     lo, hi = venta_ciudad["precio_m2"].quantile([0.01, 0.99])
     con_precio = inm[inm["precio_m2"].between(lo, hi) & (inm["precio_mediano"] > 1e7)]
-    arr_ok = arr[arr["motivo_exclusion"].isna() & ~arr["comuna"].isin(zonas.DE_EXTENSION)]
+    arr_ok = arr[arr["motivo_exclusion"].isna() & arr["activo"] & ~arr["comuna"].isin(zonas.DE_EXTENSION)]   # la oferta de hoy
     todas = _por_comuna(con_precio, arr_ok, venta_ciudad) if con_zonas else pd.DataFrame()      # el mapa: todas
     b = con_precio.dropna(subset=["barrio_oficial"]).groupby(["comuna", "barrio_oficial"])["precio_m2"].agg(["size", "median"])
     barrios = b.loc[b["size"] >= MIN_BARRIO, "median"]                                  # el mapa por barrio
