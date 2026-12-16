@@ -8,6 +8,9 @@
 # sirve solo con una clave en la dirección (una por persona, revocable). El informe semanal enlaza a ellos con la
 # clave del piloto (secreto MAPA_URL).
 #
+# El trabajo «tabla» hace además la tabla de oportunidades (src/tabla.py): todas las viviendas en venta de Cali, Jamundí
+# y Yumbo, puntuadas. Va al mismo sitio y con las mismas claves, y aparte: si uno de los dos falla, el otro sale.
+#
 # Por qué no GitHub Pages: llevan los enlaces a los avisos, son parte del producto (acceso completo) y la dirección
 # pública (julianquin.github.io/fr_scraper) llevaba al repositorio. No se versionan.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -62,4 +65,51 @@ jobs:
           TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
         run: >-
           python -m src.monitor fallo "Los mapas no se pudieron generar o subir a R2"
+          --url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+  tabla:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45            # en el PC, 3 min
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-entrenamiento.txt     # requirements.txt + lightgbm, para el modelo
+      - name: Bajar de R2 el mercado, su historial, los arriendos, el crédito y el modelo
+        run: |
+          python -m src.consolidar --bajar
+          python -m src.consolidar --raiz arriendo --bajar
+          python -m src.consolidar --raiz m2_venta --bajar
+          python -m src.almacen traer estado/historial/ --destino data
+          python -m src.almacen traer estado_m2_venta/historial/ --destino data
+          python -m src.almacen traer osm/ --destino data
+          python -m src.almacen traer credito/ --destino data || echo "⚠️  Sin el crédito de vivienda"
+          # Sin el modelo no hay oportunidades que enseñar: aquí sí debe fallar (queda la tabla de ayer)
+          mkdir -p data/modelos
+          for f in precio_vivienda.joblib estimados_sin_ver.parquet; do
+            python -m src.almacen traer "modelos/$f" --destino data/_r2tmp
+            mv "data/_r2tmp/modelos/$f" data/modelos/
+          done
+      - name: La tabla de oportunidades en docs/mapa/
+        run: python -m src.tabla
+      - name: Subirla a R2 (mapas/, privado)
+        run: python -m src.almacen carpeta docs/mapa mapas
+      - name: Avisar al administrador si algo falló
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+        run: >-
+          python -m src.monitor fallo "La tabla de oportunidades no se pudo generar o subir a R2"
           --url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

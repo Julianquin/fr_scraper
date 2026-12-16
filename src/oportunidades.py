@@ -234,18 +234,24 @@ def seleccionar(ev: pd.DataFrame, umbral: float, top: int) -> pd.DataFrame:
              .head(top).drop(columns="_rango")
 
 
-def bajadas(df: pd.DataFrame, hist: pd.DataFrame, desde: pd.Timestamp,
-            hasta: pd.Timestamp, pool: pd.DataFrame | None = None) -> pd.DataFrame:
-    """Avisos de `df` que bajaron de precio en la semana (última bajada de cada uno), comparados con `pool` (por
-    defecto, los mismos `df`; para los de Metrocuadrado, los de FincaRaíz)."""
+def ultimas_bajadas(desde: pd.Timestamp, hasta: pd.Timestamp) -> pd.DataFrame:
+    """La última bajada de precio de cada aviso entre `desde` y `hasta` (también al republicar): id_inmueble,
+    fecha_baja, precio_antes, baja y al_republicar."""
     ev = _eventos()
     b = ev[ev["evento"].isin(["cambio_precio", "republicado"]) & (ev["precio_despues"] < ev["precio_antes"])
            & ev["fecha"].between(f"{desde:%Y-%m-%d}", f"{hasta:%Y-%m-%d}")]
     b = b.sort_values("fecha").drop_duplicates("id_inmueble", keep="last")
     b = b.assign(baja=1 - b["precio_despues"] / b["precio_antes"], al_republicar=b["evento"] == "republicado")
     b = b[b["baja"].between(BAJA_MIN, 0.5)][["id_inmueble", "fecha", "precio_antes", "baja", "al_republicar"]]
+    return b.rename(columns={"fecha": "fecha_baja"})
+
+
+def bajadas(df: pd.DataFrame, hist: pd.DataFrame, desde: pd.Timestamp,
+            hasta: pd.Timestamp, pool: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Avisos de `df` que bajaron de precio en la semana (última bajada de cada uno), comparados con `pool` (por
+    defecto, los mismos `df`; para los de Metrocuadrado, los de FincaRaíz)."""
     # `fecha_baja` aquí es el día de la bajada de precio; la del aviso (día de retiro, vacía en los activos) estorbaría
-    candidatos = df.drop(columns="fecha_baja", errors="ignore").merge(b.rename(columns={"fecha": "fecha_baja"}), on="id_inmueble")
+    candidatos = df.drop(columns="fecha_baja", errors="ignore").merge(ultimas_bajadas(desde, hasta), on="id_inmueble")
     return calificar(df if pool is None else pool, candidatos, hist)
 
 

@@ -19,7 +19,7 @@ público); sin él, el informe va sin enlace al mapa.
                                             ser de ella (en gris, con el enlace al mapa de su área)
   docs/mapa/datos/<ciudad>_resumen.json     viviendas, precio por m² (mediana y rango típico) y barrios; la portada
                                             (docs/index.html) muestra las de Cali y su mapa
-  docs/mapa/index.html                      el índice de ciudades
+  docs/mapa/index.html                      el índice de ciudades (y el enlace a la tabla de oportunidades, src/tabla.py)
 
 Ubicación: la de cada aviso, salvo los errores claros de Metrocuadrado (zonas.corregir_ubicacion): sin coordenadas,
 fuera de Colombia o en otro sitio, el aviso va al barrio o lugar que nombra, con borde punteado ("ubicación
@@ -205,7 +205,8 @@ def generar(ciudad: str, fecha: str) -> dict:
     config = {"slug": s, "ciudad": ciudad, "fecha": fecha, "caja": caja, "division": zonas.division(ciudad),
               "barrios": "barrios" in z, "comunas": "comunas" in z, "cortes": z.get("cortes", []), "rampa": RAMPA,
               "dominios": DOMINIOS, "n": len(filas), "dos": dos, "vecinos": "vecinos" in z,
-              "area": {"nombre": area, "slug": zonas.slug(area)} if area else None}
+              "area": {"nombre": area, "slug": zonas.slug(area)} if area else None,
+              "tabla": ciudad.startswith("Cali")}          # la de src/tabla.py: Cali, con Jamundí y Yumbo
     (SALIDA / f"{s}.html").write_text(PAGINA.replace("__CONFIG__", json.dumps(config, ensure_ascii=False))
                                       .replace("__TITULO__", html.escape(ciudad)), encoding="utf-8")
     print(f"✅ {ciudad}: {len(filas):,} puntos ({dos:,} en los dos portales) → {(SALIDA / f'{s}.html').relative_to(BASE_DIR)}")
@@ -353,7 +354,8 @@ function pintar() {
   document.getElementById("sub").innerHTML =
     `${visibles.length.toLocaleString("es-CO")} de ${marcas.length.toLocaleString("es-CO")} avisos activos · ` +
     `${C.fecha}` +
-    (C.area ? ` · <a href="${C.area.slug}.html">${C.area.nombre} ↗</a>` : "");
+    (C.area ? ` · <a href="${C.area.slug}.html">${C.area.nombre} ↗</a>` : "") +
+    (C.tabla ? ` · <a href="oportunidades.html">Tabla de oportunidades ↗</a>` : "");
 }
 fetch(`datos/${C.slug}.json`).then(r => r.json()).then(d => {
   datos = d;
@@ -395,7 +397,7 @@ INDICE = r"""<!doctype html>
 </style></head><body><main>
 <h1>Mapas de mercado</h1>
 <p>Avisos activos de vivienda, comercio y lotes en los principales portales · __FECHA__</p>
-<ul>__FILAS__</ul>
+<ul><li><a href="oportunidades.html">Tabla de oportunidades</a><span>Cali, Jamundí y Yumbo</span></li>__FILAS__</ul>
 </main></body></html>"""
 
 
