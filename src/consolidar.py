@@ -112,6 +112,8 @@ MIN_COBERTURA_RELATIVA = 0.90   # vistos / activos propios, cuando no hay report
 PISO_RELATIVO = 0.80            # vistos / activos propios, aunque el portal diga que está completo
 REPUBLICADO_DIAS = 14           # un aviso retirado hace menos que esto todavía puede volver republicado
 TIPOS_EQUIVALENTES = {"Apartaestudio": "Apartamento"}
+TEXTO_MIN, TEXTO_MAX = 60, 250  # letras de una descripción para reconocer por ella un aviso republicado: las que hacen
+                                # falta y las que se comparan (el portal la corta, y no siempre en el mismo sitio)
 # `estado` (sin sufijo) es el estado físico del inmueble ("Usado"…); el de control es `estado_aviso`
 CONTROL = ["primera_vez", "ultima_vez", "estado_aviso", "fecha_baja", "ausencias", "primera_ausencia", "baja_dada"]
 
@@ -181,13 +183,47 @@ def _limpio(s: pd.Series) -> pd.Series:
     return t.where(s.notna() & ~t.isin(["", "0", "nan", "None"]))
 
 
+def _letras(s: pd.Series) -> pd.Series:
+    """Solo letras y números, sin tildes ni mayúsculas: para comparar descripciones."""
+    t = s.fillna("").astype(str).str.lower().str.normalize("NFKD")
+    return t.str.replace(r"[^a-z0-9]", "", regex=True)
+
+
+def _republicaciones_por_texto(viejos: pd.DataFrame, nuevos: pd.DataFrame) -> pd.DataFrame:
+    """Los pares (viejo, nuevo) de Metrocuadrado, que no trae el código de la inmobiliaria: mismo anunciante, misma
+    descripción (≥ TEXTO_MIN letras), ciudad, tipo, área, habitaciones y baños, uno a uno. Medido del 18 al 26-nov, cuando
+    el portal aún daba la ubicación: 146 pares, 136 de los 139 con coordenadas a menos de 300 m y uno a más de 1 km;
+    contra avisos que seguían publicados (pares falsos por fuerza), 1 de cada ~5.800."""
+    clave = ["anunciante_id", "_texto", "ciudad", "_tipo", "m2", "habitaciones", "banos"]
+
+    def preparar(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.assign(_texto=_letras(d["descripcion"]).str[:TEXTO_MAX], _tipo=d["tipo"].replace(TIPOS_EQUIVALENTES),
+                     **{c: pd.to_numeric(d[c], errors="coerce") for c in ("anunciante_id", "m2", "habitaciones", "banos")})
+        d = d[d["_texto"].str.len().ge(TEXTO_MIN) & d["anunciante_id"].notna()]
+        return d.fillna({"m2": -1, "habitaciones": -1, "banos": -1})
+
+    def unicos(d: pd.DataFrame) -> pd.DataFrame:
+        return d.loc[~d.duplicated(clave, keep=False), clave]
+    quienes = pd.to_numeric(nuevos["anunciante_id"], errors="coerce").dropna().unique()
+    viejos = viejos[pd.to_numeric(viejos["anunciante_id"], errors="coerce").isin(quienes)]
+    v = preparar(viejos)
+    if "ultima_vez" in v:           # si ya se había republicado antes, el que se vio por última vez más tarde
+        v = v[v["ultima_vez"].astype(str).eq(v.groupby(clave)["ultima_vez"].transform("max").astype(str))]
+    m = unicos(v).rename_axis("viejo").reset_index().merge(
+        unicos(preparar(nuevos)).rename_axis("nuevo").reset_index(), on=clave)
+    return m[["viejo", "nuevo"]].astype(str).reset_index(drop=True)
+
+
 def republicaciones(viejos: pd.DataFrame, nuevos: pd.DataFrame) -> pd.DataFrame:
     """Pares (viejo, nuevo) de ids del mismo aviso vuelto a publicar: mismo anunciante y
     codigo_anunciante, uno a uno (un código repetido dentro del anunciante no sirve: hay quien usa el
-    nombre del proyecto), tipo equivalente y área ±15% si las dos la tienen. El precio puede cambiar."""
+    nombre del proyecto), tipo equivalente y área ±15% si las dos la tienen. El precio puede cambiar.
+    Metrocuadrado no trae el código: por la descripción (_republicaciones_por_texto)."""
     vacio = pd.DataFrame({"viejo": pd.Series(dtype=str), "nuevo": pd.Series(dtype=str)})
     if "codigo_anunciante" not in nuevos or viejos.empty or nuevos.empty:
         return vacio
+    if "portal" in nuevos and nuevos["portal"].eq("metrocuadrado").all():
+        return _republicaciones_por_texto(viejos, nuevos)
     clave = ["anunciante_id", "_codigo"]
 
     def preparar(d: pd.DataFrame) -> pd.DataFrame:
@@ -525,21 +561,26 @@ def corregir_republicados(desde: str, raiz: str = "venta", bajar_r2: bool = Fals
     ya = e["republicado_como"].notna() if "republicado_como" in e else pd.Series(False, index=e.index)
     viejos = e[fuera.notna() & (fuera.fillna("") >= antes) & ~ya]
     nuevos = e[(e["primera_vez"].astype(str) >= desde) & ~e.index.isin(e.get("republicado_como", pd.Series()).dropna())]
-    rep = republicaciones(viejos, nuevos)
-    salio = pd.to_datetime(fuera.loc[rep["viejo"]].to_numpy())
-    aparecio = pd.to_datetime(e.loc[rep["nuevo"], "primera_vez"].astype(str).to_numpy())
-    rep = rep[(aparecio >= salio) & (aparecio <= salio + pd.Timedelta(days=REPUBLICADO_DIAS))]
+    pares = []
+    for dia, del_dia in nuevos.groupby(nuevos["primera_vez"].astype(str)):      # día a día, como consolidar
+        desde_v = (pd.Timestamp(dia) - pd.Timedelta(days=REPUBLICADO_DIAS)).strftime("%Y-%m-%d")
+        usados = {x for q in pares for x in q["viejo"]}
+        pares.append(republicaciones(viejos[fuera.loc[viejos.index].between(desde_v, dia) & ~viejos.index.isin(usados)],
+                                     del_dia))
+    rep = pd.concat(pares, ignore_index=True) if pares else republicaciones(viejos, nuevos)
     v, n = pd.Index(rep["viejo"]), pd.Index(rep["nuevo"])
 
-    e.loc[n, "primera_vez"] = e.loc[v, "primera_vez"].to_numpy()
+    for q in pares:                     # en orden: el que se republicó varias veces hereda la fecha del primero
+        e.loc[q["nuevo"], "primera_vez"] = e.loc[q["viejo"], "primera_vez"].to_numpy()
     if "republicado_como" not in e:
         e["republicado_como"] = None
     e.loc[v, "republicado_como"] = n.to_numpy()
     activo = v[e.loc[v, "estado_aviso"].eq("activo").to_numpy()]
     e.loc[activo, "fecha_baja"] = fuera.loc[activo].to_numpy()
     e.loc[activo, "estado_aviso"] = "retirado"
-    # Ausencias que no se contaron (protección): los días de barrido desde que dejó de verse
-    sin = e.index[e["estado_aviso"].eq("activo") & fuera.notna() & (fuera.fillna("") >= antes)]
+    # Ausencias que no se contaron (protección): los días de barrido desde que dejó de verse. En Metrocuadrado no: fuera
+    # del Valle del Cauca no se barre desde el 27-nov, y faltar no es ausencia
+    sin = e.index[e["estado_aviso"].eq("activo") & fuera.notna() & (fuera.fillna("") >= antes) & (raiz != "m2_venta")]
     b = np.array(sorted(meta["barridos"]))
     e.loc[sin, "primera_ausencia"] = fuera.loc[sin].to_numpy()
     e.loc[sin, "ausencias"] = len(b) - np.searchsorted(b, fuera.loc[sin].to_numpy())

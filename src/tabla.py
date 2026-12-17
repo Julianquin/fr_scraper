@@ -54,18 +54,6 @@ def _por_partes(candidatos: pd.DataFrame, pool: pd.DataFrame, calcular) -> pd.Da
     return pd.concat(partes, ignore_index=True)
 
 
-def vistas_desde(raiz: str = "m2_venta") -> pd.Series:
-    """Por aviso, el primer día que lo vio el barrido (para los que no traen fecha de publicación: «al menos»)."""
-    from src.consolidar import rutas
-    partes = [pd.read_parquet(p, columns=["fecha", "id_inmueble", "evento"])
-              for p in sorted(rutas(raiz).historial.glob("fecha=*.parquet"))]
-    if not partes:
-        return pd.Series(dtype="datetime64[ns]")
-    h = pd.concat(partes, ignore_index=True)
-    h = h[h["evento"].isin(["alta", "descubierto"])]
-    return pd.to_datetime(h.groupby(h["id_inmueble"].astype(str))["fecha"].min())
-
-
 def datos(ciudad: str, hasta: pd.Timestamp) -> pd.DataFrame:
     """Una fila por inmueble activo, con todo lo que muestra la tabla."""
     op.FUENTE = viz_map.FUENTE = "http"
@@ -95,10 +83,11 @@ def datos(ciudad: str, hasta: pd.Timestamp) -> pd.DataFrame:
 
     # Antigüedad: desde el primer aviso si se republicó; sin fecha de publicación, desde que la vemos (al menos)
     v = v.join(op.republicados(hasta), on="id_inmueble")
-    visto = v["id_inmueble"].astype(str).map(vistas_desde())
+    visto = v["id_inmueble"].astype(str).map(op.vistas_desde())
     desde = v["first_seen"].fillna(visto)
     v["al_menos"] = v["first_seen"].isna() & visto.notna()
-    v["republicada"] = v["rep_desde"].notna() & (v["rep_desde"] < desde)
+    v["republicada"] = v["rep_desde"].notna() & ~(v["rep_desde"] >= desde)      # sin `desde`: republicada en Metrocuadrado
+    v["al_menos"] = v["al_menos"].where(~v["republicada"], v["rep_al_menos"].eq(True))
     v["dias"] = (hasta - desde.where(~v["republicada"], v["rep_desde"])).dt.days.clip(lower=0)
 
     b = op.ultimas_bajadas(hasta - pd.Timedelta(days=DIAS_BAJADA - 1), hasta).set_index("id_inmueble")

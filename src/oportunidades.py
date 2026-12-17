@@ -256,6 +256,18 @@ def bajadas(df: pd.DataFrame, hist: pd.DataFrame, desde: pd.Timestamp,
 
 
 # ── Metrocuadrado (E8.1): los inmuebles que solo están allí ───────────────────
+def vistas_desde(raiz: str = "m2_venta") -> pd.Series:
+    """Por aviso, el primer día que lo vio el barrido (para los que no traen fecha de publicación: «al menos»)."""
+    from src.consolidar import rutas
+    partes = [pd.read_parquet(p, columns=["fecha", "id_inmueble", "evento"])
+              for p in sorted(rutas(raiz).historial.glob("fecha=*.parquet"))]
+    if not partes:
+        return pd.Series(dtype="datetime64[ns]")
+    h = pd.concat(partes, ignore_index=True)
+    h = h[h["evento"].isin(["alta", "descubierto"])]
+    return pd.to_datetime(h.groupby(h["id_inmueble"].astype(str))["fecha"].min())
+
+
 def altas_m2() -> pd.Series:
     """Por aviso de Metrocuadrado, el día en que apareció (evento `alta` de su barrido). Los que el barrido encontró
     ya publicados (`descubierto`: todo el primer día, el 28-oct, y lo que suma al crecer la cobertura) no tienen
@@ -436,8 +448,8 @@ def en_metrocuadrado(sel: pd.DataFrame, avisos: pd.DataFrame) -> pd.DataFrame:
 def republicados(hasta: pd.Timestamp) -> pd.DataFrame:
     """Por aviso republicado con otro número (src/consolidar.py): el precio que tenía antes (`rep_precio_antes`)
     y desde cuándo estaba publicado con sus números anteriores (`rep_desde`; sigue la cadena si se republicó
-    varias veces)."""
-    vacio = pd.DataFrame(columns=["rep_precio_antes", "rep_desde"])
+    varias veces). Metrocuadrado no publica la fecha: desde que su barrido lo vio, «al menos» (`rep_al_menos`)."""
+    vacio = pd.DataFrame(columns=["rep_precio_antes", "rep_desde", "rep_al_menos"])
     if FUENTE != "http":
         return vacio
     ev = _eventos()
@@ -456,8 +468,10 @@ def republicados(hasta: pd.Timestamp) -> pd.DataFrame:
     a = pd.read_parquet(rutas("venta").avisos, columns=["id_inmueble", "fecha_publicacion"])
     pub = pd.to_datetime(a.set_index(a["id_inmueble"].astype(str))["fecha_publicacion"], errors="coerce")
     pub = pub[~pub.index.duplicated()]
-    return pd.DataFrame({"rep_precio_antes": r["precio_antes"],
-                         "rep_desde": primero.map(pub).fillna(viejo.map(pub))})
+    desde = primero.map(pub).fillna(viejo.map(pub))
+    visto = primero.map(vistas_desde())
+    return pd.DataFrame({"rep_precio_antes": r["precio_antes"], "rep_desde": desde.fillna(visto),
+                         "rep_al_menos": desde.isna() & visto.notna()})
 
 
 def enriquecer(sel: pd.DataFrame, pool: pd.DataFrame, hasta: pd.Timestamp,
@@ -558,7 +572,7 @@ def _republicado_txt(r: pd.Series, hasta: pd.Timestamp, fmt=None) -> str | None:
         return None
     t = "republicado con otro número"
     if pd.notna(r.get("rep_desde")):
-        t += f": estaba publicado desde hace {(hasta - r['rep_desde']).days} días"
+        t += f": estaba publicado desde hace {'al menos ' if r.get('rep_al_menos') == True else ''}{(hasta - r['rep_desde']).days} días"
     cambio = r["Precio"] / r["rep_precio_antes"] - 1
     if not r.get("al_republicar", False) and abs(cambio) >= .01:   # si bajó al republicar ya lo dice el título
         t += (f", a {(fmt or _millones)(r['rep_precio_antes'])} (al republicar {'bajó' if cambio < 0 else 'subió'} "
