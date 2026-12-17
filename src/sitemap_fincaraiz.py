@@ -9,7 +9,7 @@ El sitemap de avisos (sitemap.xml, anunciado en su robots.txt) trae la URL de ca
 último cambio (lastmod), rehecho cada madrugada. De ahí sale:
   - qué avisos siguen publicados. El que no está cuenta una ausencia en `consolidar`, como en el barrido; las bajas
     siguen pidiendo 5 ausencias seguidas;
-  - cuáles hay que leer: los nuevos, los que cambiaron desde la última vez que se vieron (lastmod; medido el 20-nov:
+  - cuáles hay que leer: los nuevos, los que cambiaron desde la última vez que se leyeron (lastmod; medido el 20-nov:
     las bajadas de precio mueven el lastmod) y los que vuelven tras una baja. La página de cada aviso trae el mismo
     JSON que los listados: `aplanar` da las mismas columnas. Lo que no cambió se toma del estado de ayer.
 
@@ -219,8 +219,11 @@ def repartir(sm: pd.DataFrame, estado: pd.DataFrame) -> dict[str, pd.DataFrame]:
     visto = pd.to_datetime(sm["id_inmueble"].map(e["ultima_vez"]), errors="coerce").dt.tz_localize("UTC")
     activo = sm["id_inmueble"].map(e["estado_aviso"]).eq("activo")
     # Cambió el mismo día que se vio o después (desde el 28-nov el lastmod es solo la fecha: lo que cambió el día en que
-    # se vio se vuelve a leer)
-    cambio = sm["lastmod"].isna() | (sm["lastmod"] >= visto)
+    # se vio se vuelve a leer) o después de la última actualización que le leímos. Sin esto último, lo que cambia durante
+    # el día no se leía: el sitemap se rehace de madrugada, después del barrido, así que llega dos noches más tarde, con
+    # el aviso ya «visto» la víspera (17-dic: 35.612 activos de venta, el 19 %, y 18.585 de arriendo sin releer)
+    leido = pd.to_datetime(sm["id_inmueble"].map(e["fecha_actualizacion"]), errors="coerce", utc=True, format="ISO8601")
+    cambio = sm["lastmod"].isna() | (sm["lastmod"] >= visto) | (sm["lastmod"].dt.normalize() > leido.dt.normalize())
     leer = ~en_estado | ~activo | cambio
     activos = estado.loc[estado["estado_aviso"].eq("activo"), "id_inmueble"]
     return {"leer": sm[leer], "igual": sm[~leer],
